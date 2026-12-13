@@ -138,3 +138,58 @@ func TestConcurrentRequests(t *testing.T) {
 		t.Errorf("expected 5 allowed requests, got %d", allowed)
 	}
 }
+
+func TestStats(t *testing.T) {
+	limiter := NewLimiter(3, time.Hour)
+	defer limiter.Stop()
+
+	// Send 5 requests from the same client.
+	for range 5 {
+		limiter.Allow(1)
+	}
+
+	got := limiter.Stats()
+
+	if got.TotalRequests != 5 {
+		t.Errorf("TotalRequests = %d, want 5", got.TotalRequests)
+	}
+
+	if got.AllowedRequests != 3 {
+		t.Errorf("AllowedRequests = %d, want 3", got.AllowedRequests)
+	}
+}
+
+func TestWindowLoopReset(t *testing.T) {
+	limiter := NewLimiter(2, 30*time.Millisecond)
+	defer limiter.Stop()
+
+	key := 1
+	limiter.Allow(key)
+	limiter.Allow(key)
+
+	if limiter.Allow(key) {
+		t.Fatal("expected 3rd request to be rejected before window expires")
+	}
+
+	// Wait slightly longer than the 30ms window for the background loop to reset
+	time.Sleep(50 * time.Millisecond)
+
+	if !limiter.Allow(key) {
+		t.Error("expected request to be allowed after background window reset")
+	}
+}
+
+func TestStop(t *testing.T) {
+	limiter := NewLimiter(3, time.Hour)
+
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() {
+			limiter.Stop()
+		})
+	}
+	wg.Wait()
+
+	// Subsequent sequential call should also remain a safe no-op
+	limiter.Stop()
+}

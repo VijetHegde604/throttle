@@ -1,10 +1,14 @@
 package limiter
 
 import (
-	"fmt"
 	"sync"
 	"time"
 )
+
+type Stats struct {
+	AllowedRequests int
+	TotalRequests   int
+}
 
 // Limiter implements a concurrent, in-memory fixed-window rate limiter.
 // Each client is identified by a unique key and maintains an independent
@@ -16,6 +20,8 @@ type Limiter struct {
 	window     time.Duration
 	totalReq   int
 	allowedReq int
+
+	stopOnce sync.Once
 
 	// stopCh signals the background reset loop to terminate.
 	stopCh chan struct{}
@@ -37,6 +43,13 @@ func NewLimiter(limit int, window time.Duration) *Limiter {
 		doneCh: make(chan struct{}),
 	}
 
+	if window <= 0 {
+		panic("time window must be positive")
+	}
+
+	if limit <= 0 {
+		panic("request limit must be positive")
+	}
 	go counter.windowLoop(counter.window)
 
 	return counter
@@ -89,10 +102,10 @@ func (c *Limiter) reset() {
 //   - A shutdown signal terminates the loop.
 //
 // The deferred functions stop the ticker and signal completion.
-func (c *Limiter) windowLoop(checkInterval time.Duration) {
+func (c *Limiter) windowLoop(loopInterval time.Duration) {
 	defer close(c.doneCh)
 
-	ticker := time.NewTicker(checkInterval)
+	ticker := time.NewTicker(loopInterval)
 	defer ticker.Stop()
 
 	for {
@@ -106,14 +119,16 @@ func (c *Limiter) windowLoop(checkInterval time.Duration) {
 	}
 }
 
-// Stats prints lifetime request statistics.
+// Stats returns lifetime request statistics.
 // The mutex ensures consistent values are read during concurrent access.
-func (c *Limiter) Stats() {
+func (c *Limiter) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	fmt.Println("Total Requests: ", c.totalReq)
-	fmt.Println("Allowed Requests: ", c.allowedReq)
+	return Stats{
+		TotalRequests:   c.totalReq,
+		AllowedRequests: c.allowedReq,
+	}
 }
 
 // Stop gracefully shuts down the background reset loop.
@@ -121,6 +136,8 @@ func (c *Limiter) Stats() {
 // Closing stopCh broadcasts a shutdown signal. Waiting on doneCh
 // ensures WindowLoop has finished before Stop returns.
 func (c *Limiter) Stop() {
-	close(c.stopCh)
+	c.stopOnce.Do(func() {
+		close(c.stopCh)
+	})
 	<-c.doneCh
 }
