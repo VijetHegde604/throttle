@@ -36,9 +36,13 @@ func main() {
 	wg.Wait()
 
 	counter.Stop()
+	counter.Stop()
 
 	end := time.Since(start)
 
-	counter.Stats()
+	stats := counter.Stats()
+	fmt.Println("Total Requets: ", stats.TotalRequests)
+	fmt.Println("Allowed Requets: ", stats.AllowedRequests)
+	fmt.Println("Rejected Requets: ", stats.TotalRequests-stats.AllowedRequests)
 	fmt.Println("Total time taken: ", end)
 }
