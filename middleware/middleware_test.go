@@ -35,3 +35,99 @@ func TestMiddlewareAllowsRequest(t *testing.T) {
 		t.Errorf("got body %q, want %q", rec.Body.String(), "Hello")
 	}
 }
+
+func TestMiddlewareRejectRequest(t *testing.T) {
+	limiter := limiter.NewLimiter(1, time.Hour)
+	defer limiter.Stop()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Hello"))
+	})
+
+	handler := Middleware(limiter, next)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req1.RemoteAddr = "192.168.1.123:54321"
+
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "192.168.1.123:54321"
+
+	rec1 := httptest.NewRecorder()
+	rec2 := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec1, req1)
+	handler.ServeHTTP(rec2, req2)
+
+	if rec1.Code != http.StatusOK {
+		t.Errorf("got status %d, want %d", rec1.Code, http.StatusOK)
+	}
+
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Errorf("got status %d, want %d", rec2.Code, http.StatusOK)
+	}
+}
+
+func TestMiddlewareMultipleClients(t *testing.T) {
+	limiter := limiter.NewLimiter(1, time.Hour)
+	defer limiter.Stop()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Hello"))
+	})
+
+	handler := Middleware(limiter, next)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req1.RemoteAddr = "192.168.1.123:54321"
+
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "192.168.1.123:54321"
+
+	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req3.RemoteAddr = "192.168.1.124:54321"
+
+	rec1 := httptest.NewRecorder()
+	rec2 := httptest.NewRecorder()
+	rec3 := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec1, req1)
+	handler.ServeHTTP(rec2, req2)
+	handler.ServeHTTP(rec3, req3)
+
+	if rec1.Code != http.StatusOK {
+		t.Errorf("got status %d, want %d", rec1.Code, http.StatusOK)
+	}
+
+	if rec3.Code != http.StatusOK {
+		t.Errorf("got status %d, want %d", rec1.Code, http.StatusOK)
+	}
+
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Errorf("got status %d, want %d", rec2.Code, http.StatusOK)
+	}
+}
+
+func TestMiddlewareInvalidRemoteAddr(t *testing.T) {
+	limiter := limiter.NewLimiter(1, time.Hour)
+	defer limiter.Stop()
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Hello"))
+	})
+
+	handler := Middleware(limiter, next)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.124.54321"
+
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("got status %d, want %d", rec.Code, http.StatusOK)
+	}
+}
