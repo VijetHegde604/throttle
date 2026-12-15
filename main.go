@@ -1,48 +1,66 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"sync"
+	"net/http"
+	"os"
+	"os/signal"
 	"time"
 
 	"github.com/VijetHegde604/throttle/limiter"
+	"github.com/VijetHegde604/throttle/middleware"
 )
 
-// worker simulates a client request by checking whether the rate limiter
-// allows the request. The WaitGroup is notified when the worker finishes.
-func worker(id int, wg *sync.WaitGroup, counter *limiter.Limiter) {
-	defer wg.Done()
-
-	if counter.Allow(id) {
-		fmt.Println("Accepted")
-	} else {
-		fmt.Println("Rejected")
-	}
-}
-
 func main() {
-	var wg sync.WaitGroup
-	counter := limiter.NewLimiter(5, 5*time.Second)
+	// Create a rate limiter: 100 requests per client every 2 seconds.
+	rateLimiter := limiter.NewLimiter(100, 2*time.Second)
+	defer rateLimiter.Stop()
 
-	start := time.Now()
+	// Register the HTTP routes.
+	mux := http.NewServeMux()
 
-	for clientID := range 10 {
-		for range 10 {
-			wg.Add(1)
-			go worker(clientID, &wg, counter)
-		}
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello! Your request was accepted.")
+	})
+
+	// Apply rate limiting to all registered routes.
+	handler := middleware.Middleware(rateLimiter, mux)
+
+	// Listen for an interrupt signal to trigger graceful shutdown.
+	stopCh := make(chan os.Signal, 1)
+	signal.Notify(stopCh, os.Interrupt)
+
+	fmt.Println("Server listening on :8080")
+
+	// Configure and start the HTTP server.
+	server := &http.Server{
+		Addr:    ":8080",
+		Handler: handler,
 	}
 
-	wg.Wait()
+	go func() {
+		if err := server.ListenAndServe(); err != nil &&
+			err != http.ErrServerClosed {
+			fmt.Println("Server error:", err)
+		}
+	}()
 
-	counter.Stop()
-	counter.Stop()
+	// Wait until an interrupt signal is received.
+	<-stopCh
 
-	end := time.Since(start)
+	// Shut down the server gracefully with a 5-second timeout.
+	fmt.Println("Shutting down Server...")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	stats := counter.Stats()
-	fmt.Println("Total Requets: ", stats.TotalRequests)
-	fmt.Println("Allowed Requets: ", stats.AllowedRequests)
-	fmt.Println("Rejected Requets: ", stats.TotalRequests-stats.AllowedRequests)
-	fmt.Println("Total time taken: ", end)
+	if err := server.Shutdown(ctx); err != nil {
+		fmt.Println("Server shutdown error:", err)
+	}
+
+	// Print request statistics before exiting.
+	stats := rateLimiter.Stats()
+	fmt.Println("Allowed Req:", stats.AllowedRequests)
+	fmt.Println("Rejected Req:", stats.TotalRequests-stats.AllowedRequests)
+	fmt.Println("Total Req:", stats.TotalRequests)
 }
