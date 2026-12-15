@@ -6,21 +6,24 @@ import (
 	"time"
 )
 
+const (
+	ip_addr1 = "192.168.1.123"
+	ip_addr2 = "192.168.1.124"
+)
+
 func TestAllow(t *testing.T) {
 	limiter := NewLimiter(5, time.Hour)
 	defer limiter.Stop()
 
-	key := 1
-
 	for i := range 5 {
-		got := limiter.Allow(key)
+		got := limiter.Allow(ip_addr1)
 
 		if !got {
 			t.Errorf("request %d got rejected, want accepted", i+1)
 		}
 	}
 
-	got := limiter.Allow(key)
+	got := limiter.Allow(ip_addr1)
 
 	if got {
 		t.Error("6th request got accepted, want rejected")
@@ -34,24 +37,24 @@ func TestMultipleClients(t *testing.T) {
 
 	// Client 1 sends 5 requests.
 	for i := range 5 {
-		if !limiter.Allow(1) {
+		if !limiter.Allow(ip_addr1) {
 			t.Errorf("client 1: request %d should be allowed", i+1)
 		}
 	}
 
 	// Client 2 sends 5 requests.
 	for i := range 5 {
-		if !limiter.Allow(2) {
+		if !limiter.Allow(ip_addr2) {
 			t.Errorf("client 2: request %d should be allowed", i+1)
 		}
 	}
 
 	// Both clients should now be at their limits.
-	if limiter.Allow(1) {
+	if limiter.Allow(ip_addr1) {
 		t.Error("client 1: request beyond limit should be rejected")
 	}
 
-	if limiter.Allow(2) {
+	if limiter.Allow(ip_addr2) {
 		t.Error("client 2: request beyond limit should be rejected")
 	}
 }
@@ -62,14 +65,14 @@ func TestAllowTable(t *testing.T) {
 
 	tests := []struct {
 		name string
-		key  int
+		key  string
 		want bool
 	}{
-		{"first request", 1, true},
-		{"second request", 1, true},
-		{"third request", 1, true},
-		{"fourth request", 1, false},
-		{"first request from another client", 2, true},
+		{"first request", ip_addr1, true},
+		{"second request", ip_addr1, true},
+		{"third request", ip_addr1, true},
+		{"fourth request", ip_addr1, false},
+		{"first request from another client", ip_addr2, true},
 	}
 
 	for _, tt := range tests {
@@ -77,7 +80,7 @@ func TestAllowTable(t *testing.T) {
 			got := limiter.Allow(tt.key)
 
 			if got != tt.want {
-				t.Errorf("Allow(%d) = %t, want %t", tt.key, got, tt.want)
+				t.Errorf("Allow(%s) = %t, want %t", tt.key, got, tt.want)
 			}
 		})
 	}
@@ -87,15 +90,13 @@ func TestReset(t *testing.T) {
 	limiter := NewLimiter(3, time.Hour)
 	defer limiter.Stop()
 
-	key := 1
-
 	// Exhaust the client's limit.
 	for range 3 {
-		limiter.Allow(key)
+		limiter.Allow(ip_addr1)
 	}
 
 	// Verify that another request is rejected.
-	if limiter.Allow(key) {
+	if limiter.Allow(ip_addr1) {
 		t.Fatal("request should have been rejected before reset")
 	}
 
@@ -103,11 +104,11 @@ func TestReset(t *testing.T) {
 	limiter.reset()
 
 	// Verify that the client can make requests again.
-	if !limiter.Allow(key) {
+	if !limiter.Allow(ip_addr1) {
 		t.Error("request should have been allowed after reset")
 	}
 
-	if got := limiter.Value(key); got != 1 {
+	if got := limiter.Value(ip_addr1); got != 1 {
 		t.Errorf("expected count 1 after reset, got %d", got)
 	}
 }
@@ -124,7 +125,7 @@ func TestConcurrentRequests(t *testing.T) {
 
 		wg.Go(func() {
 
-			if limiter.Allow(1) {
+			if limiter.Allow(ip_addr1) {
 				mu.Lock()
 				allowed++
 				mu.Unlock()
@@ -145,7 +146,7 @@ func TestStats(t *testing.T) {
 
 	// Send 5 requests from the same client.
 	for range 5 {
-		limiter.Allow(1)
+		limiter.Allow(ip_addr1)
 	}
 
 	got := limiter.Stats()
@@ -163,18 +164,17 @@ func TestWindowLoopReset(t *testing.T) {
 	limiter := NewLimiter(2, 30*time.Millisecond)
 	defer limiter.Stop()
 
-	key := 1
-	limiter.Allow(key)
-	limiter.Allow(key)
+	limiter.Allow(ip_addr1)
+	limiter.Allow(ip_addr1)
 
-	if limiter.Allow(key) {
+	if limiter.Allow(ip_addr1) {
 		t.Fatal("expected 3rd request to be rejected before window expires")
 	}
 
 	// Wait slightly longer than the 30ms window for the background loop to reset
 	time.Sleep(50 * time.Millisecond)
 
-	if !limiter.Allow(key) {
+	if !limiter.Allow(ip_addr1) {
 		t.Error("expected request to be allowed after background window reset")
 	}
 }

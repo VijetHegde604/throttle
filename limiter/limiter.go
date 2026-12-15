@@ -15,7 +15,7 @@ type Stats struct {
 // request count. A mutex protects shared state from concurrent access.
 type Limiter struct {
 	mu         sync.Mutex
-	requests   map[int]int
+	requests   map[string]int
 	limit      int
 	window     time.Duration
 	totalReq   int
@@ -35,7 +35,7 @@ type Limiter struct {
 // for periodically resetting client request counters.
 func NewLimiter(limit int, window time.Duration) *Limiter {
 	counter := &Limiter{
-		requests: make(map[int]int),
+		requests: make(map[string]int),
 		limit:    limit,
 		window:   window,
 
@@ -60,7 +60,7 @@ func NewLimiter(limit int, window time.Duration) *Limiter {
 // lifetime statistics are incremented.
 //
 // The mutex ensures that concurrent requests cannot exceed the limit.
-func (c *Limiter) Allow(key int) bool {
+func (c *Limiter) Allow(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -78,7 +78,7 @@ func (c *Limiter) Allow(key int) bool {
 
 // Value returns the current request count for the specified client.
 // The mutex protects the map during concurrent reads and writes.
-func (c *Limiter) Value(key int) int {
+func (c *Limiter) Value(key string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
