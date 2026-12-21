@@ -7,7 +7,7 @@ import (
 	"github.com/VijetHegde604/throttle/limiter"
 )
 
-func Middleware(l *limiter.Limiter, next http.Handler) http.Handler {
+func Middleware(l limiter.Limiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {

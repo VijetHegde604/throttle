@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/VijetHegde604/throttle/limiter"
+	"github.com/VijetHegde604/throttle/limiter/fixed_window"
 )
 
 func TestMiddlewareAllowsRequest(t *testing.T) {
-	limiter := limiter.NewLimiter(5, time.Hour)
+	limiter := fixed_window.New(5, time.Hour)
 	defer limiter.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +37,7 @@ func TestMiddlewareAllowsRequest(t *testing.T) {
 }
 
 func TestMiddlewareRejectRequest(t *testing.T) {
-	limiter := limiter.NewLimiter(1, time.Hour)
+	limiter := fixed_window.New(1, time.Hour)
 	defer limiter.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +69,7 @@ func TestMiddlewareRejectRequest(t *testing.T) {
 }
 
 func TestMiddlewareMultipleClients(t *testing.T) {
-	limiter := limiter.NewLimiter(1, time.Hour)
+	limiter := fixed_window.New(1, time.Hour)
 	defer limiter.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +110,7 @@ func TestMiddlewareMultipleClients(t *testing.T) {
 }
 
 func TestMiddlewareInvalidRemoteAddr(t *testing.T) {
-	limiter := limiter.NewLimiter(1, time.Hour)
+	limiter := fixed_window.New(1, time.Hour)
 	defer limiter.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
