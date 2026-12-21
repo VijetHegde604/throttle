@@ -8,13 +8,13 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/VijetHegde604/throttle/limiter"
+	"github.com/VijetHegde604/throttle/limiter/fixed_window"
 	"github.com/VijetHegde604/throttle/middleware"
 )
 
 func main() {
 	// Create a rate limiter: 100 requests per client every 2 seconds.
-	rateLimiter := limiter.NewLimiter(100, 2*time.Second)
+	rateLimiter := fixed_window.New(100, 2*time.Second)
 	defer rateLimiter.Stop()
 
 	// Register the HTTP routes.
