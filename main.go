@@ -8,13 +8,13 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/VijetHegde604/throttle/limiter/fixed_window"
+	"github.com/VijetHegde604/throttle/limiter/token_bucket"
 	"github.com/VijetHegde604/throttle/middleware"
 )
 
 func main() {
 	// Create a rate limiter: 100 requests per client every 2 seconds.
-	rateLimiter := fixed_window.New(100, 2*time.Second)
+	rateLimiter := token_bucket.New(100, 20*time.Millisecond, 10*time.Second)
 	defer rateLimiter.Stop()
 
 	// Register the HTTP routes.
@@ -59,8 +59,8 @@ func main() {
 	}
 
 	// Print request statistics before exiting.
-	stats := rateLimiter.Stats()
-	fmt.Println("Allowed Req:", stats.AllowedRequests)
-	fmt.Println("Rejected Req:", stats.TotalRequests-stats.AllowedRequests)
-	fmt.Println("Total Req:", stats.TotalRequests)
+	// stats := rateLimiter.Stats()
+	// fmt.Println("Allowed Req:", stats.AllowedRequests)
+	// fmt.Println("Rejected Req:", stats.TotalRequests-stats.AllowedRequests)
+	// fmt.Println("Total Req:", stats.TotalRequests)
 }
