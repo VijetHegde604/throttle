@@ -5,7 +5,7 @@ import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-URL = "http://nix-server:8080/"
+URL = "http://localhost:8080/"
 
 TESTS = [
     (10_000, 50),
