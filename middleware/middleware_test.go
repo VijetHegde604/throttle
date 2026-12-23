@@ -131,3 +131,41 @@ func TestMiddlewareInvalidRemoteAddr(t *testing.T) {
 		t.Errorf("got status %d, want %d", rec.Code, http.StatusOK)
 	}
 }
+
+func TestMiddlewareIgnoresUntrustedClientIDHeader(t *testing.T) {
+	limiter := fixed_window.New(1, time.Hour)
+	defer limiter.Stop()
+	handler := Middleware(limiter, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "192.168.1.123:54321"
+		req.Header.Set("X-Client-ID", "spoofed-"+string(rune('a'+i)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		want := http.StatusOK
+		if i == 1 {
+			want = http.StatusTooManyRequests
+		}
+		if rec.Code != want {
+			t.Fatalf("request %d got %d, want %d", i+1, rec.Code, want)
+		}
+	}
+}
+
+func TestMiddlewareWithTrustedClientIDHeader(t *testing.T) {
+	limiter := fixed_window.New(1, time.Hour)
+	defer limiter.Stop()
+	handler := MiddlewareWithClientIDHeader(limiter, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }), "X-Client-ID")
+
+	for i, id := range []string{"client-a", "client-b"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "192.168.1.123:54321"
+		req.Header.Set("X-Client-ID", id)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d got %d, want %d", i+1, rec.Code, http.StatusOK)
+		}
+	}
+}

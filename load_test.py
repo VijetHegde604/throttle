@@ -5,7 +5,16 @@ import urllib.request
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-URL = "http://localhost:8080/"
+# Each server must run with its corresponding shard count.
+SERVERS = {
+    1: "http://localhost:8081/",
+    2: "http://localhost:8082/",
+    4: "http://localhost:8084/",
+    8: "http://localhost:8088/",
+    16: "http://localhost:8016/",
+    32: "http://localhost:8032/",
+    64: "http://localhost:8064/",
+}
 
 TESTS = [
     (10_000, 50),
@@ -14,27 +23,45 @@ TESTS = [
     (100_000, 250),
 ]
 
+# Number of unique clients for each workload.
+WORKLOADS = {
+    "high_contention": 10,
+    "low_contention": 10_000,
+}
+
 COOLDOWN = 5
 TIMEOUT = 10
 
 
-def send_request(_):
+def send_request(args):
+    url, client_id = args
+
     try:
-        with urllib.request.urlopen(URL, timeout=TIMEOUT) as response:
+        request = urllib.request.Request(
+            url,
+            headers={"X-Client-ID": client_id},
+        )
+
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             return response.status
+
     except urllib.error.HTTPError as e:
         return e.code
+
     except Exception:
         return "ERROR"
 
 
-def run_benchmark(total_requests, workers):
+def run_benchmark(url, total_requests, workers, client_count):
     counts = Counter()
+
+    # Deterministic client IDs.
+    requests = ((url, f"client-{i % client_count}") for i in range(total_requests))
 
     start = time.perf_counter()
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        for result in executor.map(send_request, range(total_requests)):
+        for result in executor.map(send_request, requests):
             counts[result] += 1
 
     elapsed = time.perf_counter() - start
@@ -44,8 +71,6 @@ def run_benchmark(total_requests, workers):
     errors = sum(count for status, count in counts.items() if status not in (200, 429))
 
     return {
-        "requests": total_requests,
-        "workers": workers,
         "time": elapsed,
         "rps": total_requests / elapsed,
         "200": successful,
@@ -59,45 +84,104 @@ def run_benchmark(total_requests, workers):
 def main():
     results = []
 
-    print("=" * 65)
-    print("             GO RATE LIMITER BENCHMARK")
-    print("=" * 65)
+    print("=" * 85)
+    print("                    SHARDED TOKEN BUCKET BENCHMARK")
+    print("=" * 85)
 
-    for index, (requests, workers) in enumerate(TESTS, 1):
-        print(f"\nTest {index}/{len(TESTS)}")
-        print(f"Requests : {requests:,}")
-        print(f"Workers  : {workers}")
-        print("Running...")
+    for shard_count, url in SERVERS.items():
+        print(f"\n{'=' * 85}")
+        print(f" SHARD COUNT: {shard_count}")
+        print(f" SERVER: {url}")
+        print(f"{'=' * 85}")
 
-        try:
-            result = run_benchmark(requests, workers)
-            results.append(result)
+        for workload, client_count in WORKLOADS.items():
+            print(f"\n--- Workload: {workload} ({client_count} clients) ---")
 
-        except KeyboardInterrupt:
-            print("\nBenchmark interrupted.")
-            break
+            for index, (requests, workers) in enumerate(TESTS, 1):
+                print(
+                    f"\nTest {index}/{len(TESTS)} | "
+                    f"Requests: {requests:,} | Workers: {workers}"
+                )
 
-        print(f"Completed in : {result['time']:.2f}s")
-        print(f"Throughput   : {result['rps']:.2f} req/s")
-        print(f"200          : {result['200']:,}")
-        print(f"429          : {result['429']:,}")
-        print(f"Errors       : {result['errors']:,}")
+                try:
+                    result = run_benchmark(
+                        url,
+                        requests,
+                        workers,
+                        client_count,
+                    )
 
-        if index < len(TESTS):
-            print(f"\nCooling down for {COOLDOWN} seconds...")
-            time.sleep(COOLDOWN)
+                except KeyboardInterrupt:
+                    print("\nBenchmark interrupted.")
+                    break
+
+                row = {
+                    "shards": shard_count,
+                    "workload": workload,
+                    "clients": client_count,
+                    "requests": requests,
+                    "workers": workers,
+                    **result,
+                }
+
+                results.append(row)
+
+                print(f"Time       : {result['time']:.2f}s")
+                print(f"Throughput : {result['rps']:.2f} req/s")
+                print(f"200        : {result['200']:,}")
+                print(f"429        : {result['429']:,}")
+                print(f"Errors     : {result['errors']:,}")
+
+                time.sleep(COOLDOWN)
 
     if not results:
-        print("No benchmark results collected.")
+        print("No results collected.")
         return
 
-    print("\n" + "=" * 65)
-    print("                    FINAL REPORT")
-    print("=" * 65)
+    # Compare each configuration against the 1-shard baseline.
+    baseline = {}
+
+    for row in results:
+        if row["shards"] == 1:
+            key = (
+                row["workload"],
+                row["requests"],
+                row["workers"],
+            )
+            baseline[key] = row["rps"]
+
+    for row in results:
+        key = (
+            row["workload"],
+            row["requests"],
+            row["workers"],
+        )
+
+        base = baseline.get(key)
+
+        if base:
+            row["speedup"] = row["rps"] / base
+        else:
+            row["speedup"] = 0
+
+    filename = "sharding_benchmark.csv"
+
+    with open(filename, "w", newline="") as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=results[0].keys(),
+        )
+        writer.writeheader()
+        writer.writerows(results)
+
+    print("\n" + "=" * 85)
+    print("                         FINAL REPORT")
+    print("=" * 85)
 
     header = (
-        f"{'Requests':>12} {'Workers':>8} {'Time':>10} "
-        f"{'Req/sec':>12} {'200':>10} {'429':>10} {'Errors':>8}"
+        f"{'Shards':>7} {'Workload':>17} {'Requests':>10} "
+        f"{'Workers':>8} {'Req/sec':>12} {'Speedup':>10} "
+        f"{'Errors':>8}"
     )
 
     print(header)
@@ -105,37 +189,16 @@ def main():
 
     for r in results:
         print(
-            f"{r['requests']:>12,} "
+            f"{r['shards']:>7} "
+            f"{r['workload']:>17} "
+            f"{r['requests']:>10,} "
             f"{r['workers']:>8} "
-            f"{r['time']:>9.2f}s "
             f"{r['rps']:>12.2f} "
-            f"{r['200']:>10,} "
-            f"{r['429']:>10,} "
+            f"{r['speedup']:>9.2f}x "
             f"{r['errors']:>8,}"
         )
 
-    best = max(results, key=lambda r: r["rps"])
-
-    print("\n--- Performance Summary ---")
-    print(f"Total tests       : {len(results)}")
-    print(f"Total requests    : {sum(r['requests'] for r in results):,}")
-    print(f"Total duration    : {sum(r['time'] for r in results):.2f}s")
-    print(
-        f"Average throughput: {sum(r['rps'] for r in results) / len(results):.2f} req/s"
-    )
-    print(f"Best throughput   : {best['rps']:.2f} req/s")
-    print(
-        f"Best configuration: {best['requests']:,} requests / {best['workers']} workers"
-    )
-
-    filename = "benchmark_report.csv"
-
-    with open(filename, "w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=results[0].keys())
-        writer.writeheader()
-        writer.writerows(results)
-
-    print(f"\nCSV report saved to: {filename}")
+    print(f"\nCSV saved to: {filename}")
 
 
 if __name__ == "__main__":

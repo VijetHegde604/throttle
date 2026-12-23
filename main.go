@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/VijetHegde604/throttle/limiter/token_bucket"
@@ -13,8 +16,14 @@ import (
 )
 
 func main() {
-	// Create a rate limiter: 100 requests per client every 2 seconds.
-	rateLimiter := token_bucket.New(100, 20*time.Millisecond, 10*time.Second)
+	shardCount := envInt("SHARD_COUNT", 64)
+	port := strings.TrimPrefix(os.Getenv("PORT"), ":")
+	if port == "" {
+		port = "8064"
+	}
+
+	// Create a rate limiter: capacity 100, refilling one token every 20ms.
+	rateLimiter := token_bucket.New(shardCount, 100, 20*time.Millisecond, 10*time.Second)
 	defer rateLimiter.Stop()
 
 	// Register the HTTP routes.
@@ -24,20 +33,31 @@ func main() {
 		fmt.Fprintln(w, "Hello! Your request was accepted.")
 	})
 
-	// Apply rate limiting to all registered routes.
-	handler := middleware.Middleware(rateLimiter, mux)
+	// Keep /plain as an HTTP-only benchmark baseline. All other routes pass
+	// through the rate limiter middleware.
+	limited := middleware.Middleware(rateLimiter, mux)
+	if os.Getenv("TRUST_CLIENT_ID_HEADER") == "true" {
+		limited = middleware.MiddlewareWithClientIDHeader(rateLimiter, mux, "X-Client-ID")
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/plain" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		limited.ServeHTTP(w, r)
+	})
 
 	// Listen for an interrupt signal to trigger graceful shutdown.
 	stopCh := make(chan os.Signal, 1)
-	signal.Notify(stopCh, os.Interrupt)
-
-	fmt.Println("Server listening on :8080")
+	signal.Notify(stopCh, os.Interrupt, syscall.SIGTERM)
 
 	// Configure and start the HTTP server.
 	server := &http.Server{
-		Addr:    ":8080",
+		Addr:    ":" + port,
 		Handler: handler,
 	}
+
+	fmt.Printf("Server listening on %s", server.Addr)
 
 	go func() {
 		if err := server.ListenAndServe(); err != nil &&
@@ -63,4 +83,16 @@ func main() {
 	// fmt.Println("Allowed Req:", stats.AllowedRequests)
 	// fmt.Println("Rejected Req:", stats.TotalRequests-stats.AllowedRequests)
 	// fmt.Println("Total Req:", stats.TotalRequests)
+}
+
+func envInt(name string, fallback int) int {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		panic(fmt.Sprintf("invalid %s: %q", name, value))
+	}
+	return parsed
 }

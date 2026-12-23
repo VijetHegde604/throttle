@@ -19,9 +19,16 @@ PORT=8080 SHARD_COUNT=16 go run .
 
 Shard count must be a positive power of two. The default limiter has a burst
 capacity of 100 tokens, adds one token every 20 ms, and evicts client entries
-idle for 10 seconds. Clients are identified by `X-Client-ID` when present;
-otherwise the remote IP is used. Requests that exceed the bucket receive an
-empty `429 Too Many Requests` response.
+idle for 10 seconds. Clients are identified by remote IP. Requests that
+exceed the bucket receive an empty `429 Too Many Requests` response. IP-based
+limits can group users who share a NAT address.
+
+Client-supplied identity headers are ignored by default. For a trusted
+gateway that overwrites a client ID header, use
+`MiddlewareWithClientIDHeader` in your application. The server supports
+`TRUST_CLIENT_ID_HEADER=true` for the local benchmark driver; do not enable
+that setting on a public server because clients could change the header to
+avoid their existing bucket. Forwarded IP headers are not trusted by default.
 
 The `/plain` route returns the same sample response without rate limiting. It
 exists as a baseline for the HTTP benchmark; do not use it for protected
@@ -89,5 +96,6 @@ requests and stats, and shutdown behavior.
   shard within one limiter instance.
 - TTL zero disables eviction. Stopping the eviction loop does not disable
   `Allow` or clear the current counters.
-- The HTTP fallback identifies a client by remote IP. Behind a proxy, configure
-  a trusted client-ID mechanism before relying on forwarded headers.
+- The middleware identifies clients by remote IP unless the application
+  explicitly configures a trusted client-ID header. Forwarded headers need a
+  trusted proxy policy before they can be used safely.
