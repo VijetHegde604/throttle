@@ -1,6 +1,7 @@
 package token_bucket
 
 import (
+	"hash/maphash"
 	"sync"
 	"time"
 )
@@ -16,13 +17,22 @@ type Bucket struct {
 	lastSeen   time.Time
 }
 
-type TokenBucket struct {
-	buckets    map[string]*Bucket
-	mu         sync.Mutex
+// Shard groups client buckets behind one lock, so unrelated clients can proceed concurrently.
+type Shard struct {
+	mu           sync.Mutex
+	buckets      map[string]*Bucket
+	allowedReqs  int
+	rejectedReqs int
+}
+
+// ShardedTokenBucket keeps per-client token state in independently locked shards.
+type ShardedTokenBucket struct {
+	shards     []*Shard
 	refillTime time.Duration
 	capacity   int
 	ttl        time.Duration // optional: 0 disables idle eviction
-	stats      Stats
+	seed       maphash.Seed
+	mask       uint64
 
 	stopChan chan struct{}
 	doneChan chan struct{}
@@ -30,7 +40,9 @@ type TokenBucket struct {
 	stopOnce sync.Once
 }
 
-func New(capacity int, refillTime time.Duration, ttl time.Duration) *TokenBucket {
+// New creates a token bucket with the requested shard count, burst capacity,
+// refill interval, and optional idle-entry TTL. shardCount must be a power of two.
+func New(shardCount int, capacity int, refillTime time.Duration, ttl time.Duration) *ShardedTokenBucket {
 	if refillTime <= 0 {
 		panic("time must be positive")
 	}
@@ -42,117 +54,160 @@ func New(capacity int, refillTime time.Duration, ttl time.Duration) *TokenBucket
 		panic("ttl must be non-negative")
 	}
 
-	tb := &TokenBucket{
-		buckets:    make(map[string]*Bucket),
+	if shardCount&(shardCount-1) != 0 {
+		panic("number of shards must be a power of two")
+	}
+
+	if shardCount <= 0 {
+		panic("shards must be more than zero")
+	}
+
+	shards := make([]*Shard, shardCount)
+	for i := range shardCount {
+		shards[i] = &Shard{
+			buckets: make(map[string]*Bucket),
+		}
+	}
+
+	stb := &ShardedTokenBucket{
+		shards:     shards,
 		refillTime: refillTime,
 		capacity:   capacity,
 		ttl:        ttl,
+		seed:       maphash.MakeSeed(),
+		mask:       uint64(shardCount - 1),
 
 		stopChan: make(chan struct{}),
 		doneChan: make(chan struct{}),
 	}
 
-	if tb.ttl > 0 {
-		go tb.evictExpiredLoop()
+	if stb.ttl > 0 {
+		go stb.evictExpiredLoop()
 	} else {
-		close(tb.doneChan)
+		close(stb.doneChan)
 	}
 
-	return tb
+	return stb
 }
 
-func (tb *TokenBucket) Allow(id string) bool {
+func (stb *ShardedTokenBucket) getShard(id string) *Shard {
+	hash := maphash.String(stb.seed, id)
+	// Power-of-two shard counts let the mask replace a modulo operation.
+	return stb.shards[hash&stb.mask]
+}
+
+func (stb *ShardedTokenBucket) Allow(id string) bool {
+	s := stb.getShard(id)
 	now := time.Now()
 
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	b, exists := tb.buckets[id]
+	b, exists := s.buckets[id]
 	if !exists {
-		tb.buckets[id] = &Bucket{
-			tokens:     tb.capacity - 1,
+		s.buckets[id] = &Bucket{
+			tokens:     stb.capacity - 1,
 			lastRefill: now,
 			lastSeen:   now,
 		}
-		tb.stats.AllowedReqs++
+		s.allowedReqs++
 		return true
 	}
 
 	b.lastSeen = now
-	tb.lazyRefill(b, now)
+	stb.lazyRefill(b, now)
 
 	if b.tokens > 0 {
 		b.tokens--
-		tb.stats.AllowedReqs++
+		s.allowedReqs++
 		return true
 	}
 
-	tb.stats.RejectedReqs++
+	s.rejectedReqs++
 	return false
 }
 
-func (tb *TokenBucket) lazyRefill(b *Bucket, now time.Time) {
-	if b.tokens >= tb.capacity {
+// lazyRefill adds one token for each elapsed interval, up to capacity.
+func (stb *ShardedTokenBucket) lazyRefill(b *Bucket, now time.Time) {
+	if b.tokens >= stb.capacity {
 		b.lastRefill = now
 		return
 	}
 
 	elapsed := now.Sub(b.lastRefill)
-	tokensToAdd := int(elapsed / tb.refillTime)
+	if elapsed <= 0 {
+		return
+	}
 
+	// Add full refill intervals while preserving any fractional remainder.
+	tokensToAdd := int(elapsed / stb.refillTime)
 	if tokensToAdd <= 0 {
 		return
 	}
 
 	b.tokens += tokensToAdd
-
-	if b.tokens >= tb.capacity {
-		b.tokens = tb.capacity
+	if b.tokens >= stb.capacity {
+		b.tokens = stb.capacity
 		b.lastRefill = now
 		return
 	}
 
-	b.lastRefill = b.lastRefill.Add(
-		time.Duration(tokensToAdd) * tb.refillTime,
-	)
+	b.lastRefill = b.lastRefill.Add(time.Duration(tokensToAdd) * stb.refillTime)
 }
 
-func (tb *TokenBucket) evictExpiredLoop() {
-	defer close(tb.doneChan)
+func (stb *ShardedTokenBucket) evictExpiredLoop() {
+	defer close(stb.doneChan)
 
-	ticker := time.NewTicker(tb.ttl)
+	ticker := time.NewTicker(stb.ttl)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			tb.evictExpired()
-		case <-tb.stopChan:
+			stb.evictExpired()
+		case <-stb.stopChan:
 			return
 		}
 	}
 }
 
-func (tb *TokenBucket) evictExpired() {
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
+// evictExpired removes client entries that have been idle longer than the TTL.
+func (stb *ShardedTokenBucket) evictExpired() {
 	now := time.Now()
-	for id, b := range tb.buckets {
-		if now.Sub(b.lastSeen) > tb.ttl {
-			delete(tb.buckets, id)
+
+	for _, shard := range stb.shards {
+		shard.mu.Lock()
+
+		for id, b := range shard.buckets {
+			if now.Sub(b.lastSeen) > stb.ttl {
+				delete(shard.buckets, id)
+			}
 		}
+
+		shard.mu.Unlock()
 	}
 }
 
-func (tb *TokenBucket) Stats() Stats {
-	tb.mu.Lock()
-	defer tb.mu.Unlock()
-	return tb.stats
+// Stats aggregates per-shard totals. It is intended for observation, not the hot path.
+func (stb *ShardedTokenBucket) Stats() Stats {
+	var result Stats
+
+	for _, shard := range stb.shards {
+		shard.mu.Lock()
+
+		result.AllowedReqs += shard.allowedReqs
+		result.RejectedReqs += shard.rejectedReqs
+
+		shard.mu.Unlock()
+	}
+
+	return result
 }
 
-func (tb *TokenBucket) Stop() {
-	tb.stopOnce.Do(func() {
-		close(tb.stopChan)
+// Stop stops the eviction goroutine and is safe to call more than once.
+func (stb *ShardedTokenBucket) Stop() {
+	stb.stopOnce.Do(func() {
+		close(stb.stopChan)
 	})
-	<-tb.doneChan
+	<-stb.doneChan
 }

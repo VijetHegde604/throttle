@@ -1,157 +1,93 @@
 # Throttle
 
-Throttle is a small Go project for learning how HTTP rate limiters work. It
-uses an in-memory fixed-window limiter with standard `net/http` middleware.
-
-## Features
-
-- Concurrent, in-memory fixed-window rate limiting
-- Independent request counters for each client IP
-- Configurable request limit and window duration
-- HTTP middleware for `net/http` applications
-- `429 Too Many Requests` responses when a client exceeds its limit
-- Lifetime allowed, rejected, and total request statistics
-- Graceful limiter shutdown and HTTP server shutdown
-- A concurrent Python load-testing script
-
-## How it works
-
-The server creates a limiter with a request limit and window duration:
-
-```go
-limiter := limiter.NewLimiter(100, 2*time.Second)
-defer limiter.Stop()
-```
-
-Each client is identified by its remote IP address. The middleware calls
-`Limiter.Allow(ip)` for every request:
-
-- Requests are allowed while the client count is below the configured limit.
-- The client count is incremented for each allowed request.
-- Requests beyond the limit receive `429 Too Many Requests`.
-- A background ticker clears all client counters when the fixed window expires.
-
-For example, `NewLimiter(100, 2*time.Second)` allows up to 100 requests per
-client during each 2-second window.
-
-> Fixed-window limits reset all counters at the window boundary. This means a
-> burst is possible near the end of one window and the beginning of the next.
-
-## Project structure
-
-```text
-.
-├── main.go                  # HTTP server, graceful shutdown, and sample route
-├── limiter/
-│   ├── limiter.go           # Fixed-window limiter implementation
-│   └── limiter_test.go      # Limiter unit and concurrency tests
-├── middleware/
-│   ├── middleware.go        # HTTP middleware
-│   └── middleware_test.go   # Middleware tests
-├── load_test.py             # Concurrent HTTP load generator
-├── go.mod                   # Go module definition
-└── flake.nix                # Nix development shell
-```
-
-## Requirements
-
-- Go 1.27 or newer
-- Python 3, only for the load test
+Throttle is a small Go HTTP service with a sharded, in-memory token bucket
+rate limiter. Each client ID has its own bucket; a hash maps that bucket to
+one of several independently locked shards.
 
 ## Run the server
-
-From the repository root:
 
 ```bash
 go run .
 ```
 
-The server listens on `http://localhost:8080`.
-
-Its default response is:
-
-```text
-Hello! Your request was accepted.
-```
-
-Requests beyond the default limit of 100 requests every 2 seconds receive:
-
-```text
-Limit exceeded!!
-```
-
-with HTTP status `429 Too Many Requests`.
-
-Stop the server with `Ctrl+C`. On shutdown, Throttle prints lifetime allowed,
-rejected, and total request counts.
-
-## Configuration
-
-The limit and window are configured in `main.go`:
-
-```go
-rateLimiter := limiter.NewLimiter(100, 2*time.Second)
-```
-
-Change the first argument to set the maximum number of requests allowed per
-client in each window. Change the second argument to set the window duration.
-The window must be positive; non-positive values panic.
-
-## Using the middleware
-
-```go
-rateLimiter := limiter.NewLimiter(100, time.Second)
-defer rateLimiter.Stop()
-
-mux := http.NewServeMux()
-mux.HandleFunc("GET /", handler)
-
-serverHandler := middleware.Middleware(rateLimiter, mux)
-```
-
-The middleware currently identifies clients using `r.RemoteAddr`. It uses
-`net.SplitHostPort` to extract the IP address.
-
-## Load testing
-
-With the server running:
+By default it listens on port `8064` and creates 64 shards. Override these
+settings with `PORT` and `SHARD_COUNT`:
 
 ```bash
-python3 load_test.py
+PORT=8080 SHARD_COUNT=16 go run .
 ```
 
-The script sends 10,000 requests using 50 worker threads and reports the HTTP
-status distribution, request count, elapsed time, and requests per second.
-These values can be changed in `load_test.py`.
+Shard count must be a positive power of two. The default limiter has a burst
+capacity of 100 tokens, adds one token every 20 ms, and evicts client entries
+idle for 10 seconds. Clients are identified by `X-Client-ID` when present;
+otherwise the remote IP is used. Requests that exceed the bucket receive an
+empty `429 Too Many Requests` response.
+
+The `/plain` route returns the same sample response without rate limiting. It
+exists as a baseline for the HTTP benchmark; do not use it for protected
+application routes.
+
+## Benchmark sharding
+
+The benchmark driver builds the server, starts each shard configuration on a
+local port, runs the workloads, then stops the process:
+
+```bash
+go run ./cmd/shardbench
+```
+
+It writes `sharding_go_benchmark.csv`. Rows use `direct` for calls to the
+limiter without HTTP, `http_plain` for the baseline route, and `http_limited`
+for the middleware route. It tests 1, 2, 4, 8, 16, 32, and 64 shards, three
+repetitions, two client-count workloads, and several request/worker sizes.
+Compare medians for rows with the same mode, workload, requests, and workers.
+
+For a longer limiter-only benchmark, run:
+
+```bash
+go test ./limiter/token_bucket -run '^$' -bench BenchmarkAllow -benchmem -benchtime=2s -count=3
+```
+
+`BenchmarkAllow` uses Go's parallel benchmark runner and reports allocation
+and time-per-operation data for 10-client and 100,000-client workloads.
+
+### Sample results
+
+On Linux/amd64 with an Intel Core i5-12500H, one run of the limiter-only
+benchmark measured these median values:
+
+| Clients | Shards | Median ns/op | Approx. calls/sec | Relative to 1 shard |
+| --- | ---: | ---: | ---: | ---: |
+| 10 | 1 | 305.1 | 3.28 million | 1.0× |
+| 10 | 64 | 93.43 | 10.71 million | 3.3× |
+| 100,000 | 1 | 389.9 | 2.56 million | 1.0× |
+| 100,000 | 64 | 56.82 | 17.60 million | 6.9× |
+
+In a separate HTTP run (100,000 requests, 250 workers, low contention), median
+throughput was 107,475 req/s plain and 104,075 req/s limited at one shard; at
+64 shards it was 108,837 and 113,222 req/s respectively. These HTTP results
+vary and do not establish a consistent end-to-end gain. They show why the
+limiter-only benchmark is useful: HTTP handling dominates this local request
+path once the limiter is fast.
+
+Results are machine-dependent examples, not performance guarantees.
 
 ## Tests
-
-Run the Go test suite:
 
 ```bash
 go test ./...
 ```
 
-The tests cover request limits, multiple clients, concurrent requests,
-window resets, request statistics, middleware responses, and limiter shutdown.
+The tests cover constructor validation, token capacity and refill behavior,
+client isolation, shard distribution and locking, TTL eviction, concurrent
+requests and stats, and shutdown behavior.
 
-## Learning notes
+## Design notes
 
-- State is stored only in memory and is not shared across server instances.
-- Restarting the process resets counters and statistics.
-- All counters are reset at fixed intervals rather than tracked independently
-  over a rolling time duration.
-- The current middleware relies on `RemoteAddr`, so proxy support must be
-  implemented before `X-Forwarded-For`, or another trusted forwarded-header
-  mechanism, is used for client identification.
-
-## Next steps
-
-- [ ] Sliding-window rate limiting based on request timestamps or weighted
-      fixed-window buckets
-- [ ] Reverse proxy support with trusted proxy configuration
-- [ ] Correctly forwarded client-IP resolution behind proxies
-- [ ] Configurable limit and window duration through environment variables or
-      CLI flags
-- [ ] Standard rate-limit response headers
-- [ ] Redis or another shared backend for multi-instance deployments
+- Limiter state is in memory and is not shared across server processes.
+- Each shard owns a map and mutex; the same client always maps to the same
+  shard within one limiter instance.
+- TTL zero disables eviction. Stopping the eviction loop does not disable
+  `Allow` or clear the current counters.
+- The HTTP fallback identifies a client by remote IP. Behind a proxy, configure
+  a trusted client-ID mechanism before relying on forwarded headers.
