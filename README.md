@@ -1,8 +1,8 @@
 # Throttle
 
-Throttle is a lightweight Go HTTP service with a sharded, in-memory token bucket rate limiter.
+Throttle is a lightweight Go HTTP service with in-memory token bucket and fixed window rate limiters. The HTTP server currently uses the sharded token bucket limiter.
 
-Each client ID gets its own token bucket. A hash maps each client to one of several independently locked shards, allowing requests from different clients to be processed concurrently with less lock contention.
+Each client ID gets independent limiter state. The token bucket hashes each client to one of several independently locked shards, allowing requests from different clients to be processed concurrently with less lock contention. The fixed window implementation uses one mutex for its per-client counters.
 
 ## Run the server
 
@@ -33,7 +33,7 @@ The shard count must be a positive power of two.
 | Idle eviction timeout | `10 seconds` |
 | Client identity | Remote IP |
 
-Each client starts with a burst capacity of 100 tokens and receives one token every 20 milliseconds.
+Each client starts with a burst capacity of 100 tokens and receives one token every 20 milliseconds. The fixed window limiter is available as a Go package and allows a configured number of requests per client during each periodically reset window.
 
 When a client exceeds its available tokens, the server responds with an empty `429 Too Many Requests` response.
 
@@ -84,7 +84,7 @@ For meaningful comparisons, compare medians from rows with the same mode, worklo
 
 The `/plain` endpoint returns the same sample response without rate limiting. It exists exclusively as an HTTP benchmark baseline and should not be used for protected application routes.
 
-### Limiter-only benchmark
+### Token bucket limiter benchmark
 
 To isolate the rate limiter from HTTP overhead, use Go's built-in benchmark runner:
 
@@ -107,7 +107,7 @@ The benchmark uses Go's parallel benchmark runner and tests three client distrib
 
 It tests 1, 2, 4, 8, 16, 32 and 64 shards.
 
-### Limiter-only results
+### Token bucket limiter results
 
 One benchmark run on Linux/amd64 with an Intel Core i5-12500H produced these median results:
 
@@ -147,6 +147,31 @@ They also illustrate why direct limiter benchmarks are useful: HTTP handling and
 
 These results are examples from one machine, not performance guarantees. Actual throughput depends on hardware, Go runtime settings, workload distribution and network conditions.
 
+### Fixed window limiter benchmark
+
+Run the fixed window benchmark with:
+
+```bash
+go test ./limiter/fixed_window \
+  -run '^$' \
+  -bench BenchmarkAllow \
+  -benchmem \
+  -benchtime=2s \
+  -count=5
+```
+
+It uses Go's parallel benchmark runner and the same client distributions as the token bucket benchmark: one hot client, a shared pool of 10 clients, and independent client IDs per worker. The request limit is 100 and the window is one hour, so the background reset does not run during the measurement. This keeps each benchmark focused on `Allow()` and its synchronization and map access. The fixed window limiter has a single mutex, so this benchmark does not vary shard counts.
+
+One run on Linux/amd64 with an Intel Core i5-12500H produced these median results across five repetitions:
+
+| Workload | Median ns/op | B/op | allocs/op |
+|---|---:|---:|---:|
+| Single client | 111.3 | 0 | 0 |
+| Shared 10 clients | 119.7 | 0 | 0 |
+| Independent clients | 116.6 | 0 | 0 |
+
+These are direct limiter throughput measurements from Go's parallel benchmark runner, not individual request latency. Results are machine and workload dependent and should not be treated as performance guarantees. Compare the two limiter implementations using matching workloads and benchmark settings.
+
 ## Tests
 
 Run the complete test suite:
@@ -158,7 +183,8 @@ go test ./...
 The tests cover:
 
 - Constructor validation.
-- Token capacity and refill behavior.
+- Token bucket capacity and refill behavior.
+- Fixed window request limits and reset behavior.
 - Client isolation.
 - Shard distribution and locking.
 - TTL-based idle client eviction.
@@ -179,7 +205,7 @@ The tests cover:
 
 This project explores Go concurrency and synchronization through a practical rate-limiting service, with a focus on:
 
-- Token bucket rate-limiting algorithms.
+- Token bucket and fixed window rate-limiting algorithms.
 - Mutex contention and lock sharding.
 - Concurrent request handling.
 - Benchmarking and performance analysis.
